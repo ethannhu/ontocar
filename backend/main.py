@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 import asyncio
 import json
 from datetime import datetime, timezone
@@ -12,10 +11,10 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from typing import Literal
-from backend.planner import plan_path
 from backend.geometry import subtract_area
 from backend.reasoner import EventReasoner
 from backend.observation import OBSERVATION_RADIUS, observe_events, observed_region_events
+from backend.vehicle import Vehicle
 
 MAP_FILE = Path(__file__).resolve().parent.parent / "data" / "map.json"
 map_document: dict = {}
@@ -48,13 +47,10 @@ waypoints: list[dict] = []
 path_points: list[dict] = []
 overrides: dict[str, str] = {}
 version = 1
-vehicle = {"x": 7.5, "y": 24.5, "heading": 0.0}
-vehicle_running = False
+vehicle = Vehicle(7.5, 24.5)
 route_index = 0
 region_events: list[dict] = []
 reasoner: EventReasoner | None = None
-assessments: dict[tuple[int, int], dict] = {}
-known_event_cells: dict[tuple[int, int], tuple[tuple[str, str], ...]] = {}
 
 
 async def simulation_loop() -> None:
@@ -66,22 +62,15 @@ async def simulation_loop() -> None:
         dt = min(now - previous, 0.25)
         previous = now
         previous_route_index = route_index
-        if vehicle_running and route_index < len(path_points):
+        if vehicle.running and route_index < len(path_points):
             target = path_points[route_index]
-            dx, dy = target["x"] - vehicle["x"], target["y"] - vehicle["y"]
-            distance = math.hypot(dx, dy)
-            if distance < 0.08:
+            if vehicle.move_toward(target, dt):
                 route_index += 1
-            elif distance:
-                vehicle["heading"] = math.atan2(dy, dx)
-                step = min(distance, 1.2 * dt)
-                vehicle["x"] += dx / distance * step
-                vehicle["y"] += dy / distance * step
         observation_changed = await process_observation()
         if not observation_changed and route_index != previous_route_index:
             await broadcast(route_update())
-        if vehicle_running:
-            await broadcast({"type": "vehicle.updated", "vehicle": vehicle.copy(), "running": vehicle_running, "route_index": route_index})
+        if vehicle.running:
+            await broadcast({"type": "vehicle.updated", "vehicle": vehicle.to_dict(), "running": vehicle.running, "route_index": route_index})
 
 
 async def process_observation() -> bool:
@@ -93,9 +82,9 @@ async def process_observation() -> bool:
         "steps": [
             "车辆传感器更新了观测范围内的事件格子。",
             "根据已观测事件重新计算通行性评估；垮塌禁行，降雨增加松散地形代价。",
-            f"当前有 {len(assessments)} 个已知通行性评估单元。",
+            f"当前有 {len(vehicle.assessments)} 个已知通行性评估单元。",
         ],
-        "assessment_count": len(assessments),
+        "assessment_count": len(vehicle.assessments),
     }
     replan_current_goal()
     await broadcast(event_layer_update())
@@ -125,7 +114,7 @@ app.add_middleware(
 
 
 def load_map() -> None:
-    global map_document, terrain_grid, map_features, reasoner, assessments
+    global map_document, terrain_grid, map_features, reasoner
     with MAP_FILE.open("r", encoding="utf-8") as map_file:
         map_document = json.load(map_file)
     width, height = int(map_document["width"]), int(map_document["height"])
@@ -136,20 +125,18 @@ def load_map() -> None:
     ]
     map_features = map_document.get("features", [])
     reasoner = EventReasoner()
-    known_event_cells.clear()
-    assessments = {}
+    vehicle.known_event_cells.clear()
+    vehicle.assessments.clear()
 
 
 def refresh_observation() -> bool:
     """Update the vehicle's local event knowledge and derived planning layer."""
-    global assessments
     assert reasoner is not None
     height = len(terrain_grid)
     width = len(terrain_grid[0]) if height else 0
-    changed = observe_events(known_event_cells, (vehicle["x"], vehicle["y"]), width, height, region_events)
-    if changed:
-        assessments = reasoner.assess(terrain_grid, observed_region_events(known_event_cells))
-    return changed
+    observations = vehicle.known_event_cells.copy()
+    observe_events(observations, vehicle.position, width, height, region_events)
+    return vehicle.observe(observations, terrain_grid, reasoner)
 
 
 def map_snapshot() -> dict:
@@ -180,19 +167,19 @@ def snapshot() -> dict:
         "waypoints": waypoints,
         "path": path_points[route_index:],
         "route_index": route_index,
-        "running": vehicle_running,
-        "vehicle": vehicle.copy(),
+        "running": vehicle.running,
+        "vehicle": vehicle.to_dict(),
         "events": events[:12],
-        "region_events": observed_region_events(known_event_cells),
-        "assessments": list(assessments.values()),
+        "region_events": observed_region_events(vehicle.known_event_cells),
+        "assessments": list(vehicle.assessments.values()),
     }
 
 
 def event_layer_update() -> dict:
     return {
         "type": "events.updated",
-        "region_events": observed_region_events(known_event_cells),
-        "assessments": list(assessments.values()),
+        "region_events": observed_region_events(vehicle.known_event_cells),
+        "assessments": list(vehicle.assessments.values()),
     }
 
 
@@ -259,18 +246,16 @@ async def map_click(command: MapCommand) -> dict:
 
 @app.post("/api/vehicle/start")
 async def start_vehicle() -> dict:
-    global vehicle_running
-    vehicle_running = True
-    update = {"type": "vehicle.updated", "vehicle": vehicle.copy(), "running": vehicle_running, "route_index": route_index}
+    vehicle.running = True
+    update = {"type": "vehicle.updated", "vehicle": vehicle.to_dict(), "running": vehicle.running, "route_index": route_index}
     await broadcast(update)
     return update
 
 
 @app.post("/api/vehicle/stop")
 async def stop_vehicle() -> dict:
-    global vehicle_running
-    vehicle_running = False
-    update = {"type": "vehicle.updated", "vehicle": vehicle.copy(), "running": vehicle_running, "route_index": route_index}
+    vehicle.running = False
+    update = {"type": "vehicle.updated", "vehicle": vehicle.to_dict(), "running": vehicle.running, "route_index": route_index}
     await broadcast(update)
     return update
 
@@ -281,7 +266,7 @@ async def set_goal(command: GoalCommand) -> dict:
     x, y = command.x, command.y
     if x >= len(terrain_grid[0]) or y >= len(terrain_grid):
         raise HTTPException(status_code=422, detail="目标点超出地图范围")
-    candidate = plan_path(terrain_grid, map_features, overrides, assessments, (vehicle["x"], vehicle["y"]), (x, y))
+    candidate = vehicle.plan_route((x, y), terrain_grid, map_features, overrides)
     if candidate is None:
         raise HTTPException(status_code=409, detail=f"目标点 ({x}, {y}) 不可达或位于障碍区域")
     waypoints = [{"x": x, "y": y}]
@@ -347,7 +332,7 @@ def replan_current_goal() -> bool:
     if not waypoints:
         return True
     goal = waypoints[-1]
-    new_path = plan_path(terrain_grid, map_features, overrides, assessments, (vehicle["x"], vehicle["y"]), (goal["x"], goal["y"]))
+    new_path = vehicle.plan_route((goal["x"], goal["y"]), terrain_grid, map_features, overrides)
     if new_path is None:
         set_path([])
         add_event("PLANNER.NO_PATH", "规划", "环境变化后目标当前不可达")
