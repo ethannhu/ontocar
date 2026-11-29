@@ -70,6 +70,8 @@ async def simulation_loop() -> None:
             await broadcast(route_update())
         if vehicle.running:
             await broadcast({"type": "vehicle.updated", "vehicle": vehicle.to_dict(), "running": vehicle.running, "route_index": route_index})
+        if int(simulator_time) != int(simulator_time - tick):
+            await broadcast({"type": "simulator.time.updated", "simulator_time": simulator_time})
 
 
 async def process_observation(simulator_time: float) -> bool:
@@ -170,6 +172,7 @@ def snapshot() -> dict:
         "route_index": route_index,
         "running": vehicle.running,
         "vehicle": vehicle.to_dict(),
+        "simulator_time": simulator_time,
         "events": events[:12],
         "region_events": observed_region_events(vehicle.known_event_cells),
         "assessments": list(vehicle.assessments.values()),

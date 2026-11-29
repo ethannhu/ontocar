@@ -4,6 +4,13 @@ import Phaser from 'phaser';
 import './style.css';
 
 const tile = 24;
+const formatSimulatorTime = (seconds) => {
+  const total = Math.floor(seconds);
+  const hours = String(Math.floor(total / 3600)).padStart(2, '0');
+  const minutes = String(Math.floor((total % 3600) / 60)).padStart(2, '0');
+  const remainder = String(total % 60).padStart(2, '0');
+  return `${hours}:${minutes}:${remainder}`;
+};
 const terrainColors = {
   unknown: 0x283129, low_grass: 0x334a35, high_grass: 0x40553a,
   bush: 0x293c2d, hedge: 0x263829, forest: 0x24392a,
@@ -352,7 +359,7 @@ function App() {
   const [pendingCommand, setPendingCommand] = useState('');
   const [eventType, setEventType] = useState('');
   const [running, setRunning] = useState(false);
-  const [selectedTab, setSelectedTab] = useState('状态概览');
+  const [simulatorTime, setSimulatorTime] = useState(0);
   const [toast, setToast] = useState('');
   const toastTimer = useRef(null);
   useEffect(() => {
@@ -377,6 +384,7 @@ function App() {
           setRemotePath(message.data.path || []);
           setVehicle(message.data.vehicle);
           setRunning(message.data.running);
+          setSimulatorTime(message.data.simulator_time || 0);
           setEvents(message.data.events || []);
         } else if (message.type === 'map.updated') {
           setEvents((prev) => [message.event, ...prev].slice(0, 12));
@@ -392,6 +400,8 @@ function App() {
         } else if (message.type === 'vehicle.updated') {
           setVehicle(message.vehicle);
           setRunning(message.running);
+        } else if (message.type === 'simulator.time.updated') {
+          setSimulatorTime(message.simulator_time);
         } else if (message.type === 'route.updated') {
           setRemoteWaypoints(message.waypoints || []);
           setRemotePath(message.path || []);
@@ -465,23 +475,24 @@ function App() {
     <header className="topbar">
       <div className="brand"><div><div className="brand-name">FIELD<span> / </span>ONTOLOGY</div><div className="brand-sub">EVENT-DRIVEN AUTONOMOUS NAVIGATION</div></div></div>
       <div className="topbar-actions">
+        <div className="simulator-clock"><span>模拟器时间</span><b>{formatSimulatorTime(simulatorTime)}</b></div>
         <div className={`connection ${connection === '已连接' ? 'connected' : connection === '后端未连接' ? 'disconnected' : 'connecting'}`} role="status"><i/>{connection === '已连接' ? '后端已连接' : connection}</div>
       </div>
     </header>
     <div className="workspace">
       <section className="map-column">
+        <div className="map-tools">
+          <label htmlFor="map-event-type">地图操作</label>
+          <select id="map-event-type" value={eventType} onChange={(e) => setEventType(e.target.value)}>
+            <option value="">设置目标 / 平移</option>
+            <option value="rain">下雨事件</option>
+            <option value="collapse">垮塌事件</option>
+            <option value="clear">清除事件</option>
+          </select>
+          <span>{eventType ? '拖拽框选事件范围' : '点击设置目标 · 拖动平移地图'}</span>
+        </div>
         <div className="map-frame">
           <PhaserMap mapData={mapData} semanticOverrides={semanticOverrides} regionEvents={regionEvents} waypoints={displayedWaypoints} path={path} vehicle={vehicle} enabled={running} eventType={eventType} onAddWaypoint={addWaypoint} onRegionSelected={addRegionEvent}/>
-          <div className="map-tools">
-            <label htmlFor="map-event-type">地图操作</label>
-            <select id="map-event-type" value={eventType} onChange={(e) => setEventType(e.target.value)}>
-              <option value="">设置目标 / 平移</option>
-              <option value="rain">下雨事件</option>
-              <option value="collapse">垮塌事件</option>
-              <option value="clear">清除事件</option>
-            </select>
-            <span>{eventType ? '拖拽框选事件范围' : '点击设置目标 · 拖动平移地图'}</span>
-          </div>
           {toast && <div className="toast"><span>✳</span>{toast}</div>}
         </div>
         <div className="bottom-cards">
@@ -489,12 +500,7 @@ function App() {
         </div>
       </section>
       <aside className="side-panel">
-        <div className="panel-tabs"><button className={selectedTab === '状态概览' ? 'selected' : ''} onClick={() => setSelectedTab('状态概览')}>状态概览</button><button className={selectedTab === '本体结构' ? 'selected' : ''} onClick={() => setSelectedTab('本体结构')}>本体结构</button><button className="more-tab">···</button></div>
-        {selectedTab === '状态概览' ? <>
-          <section className="events-section"><div className="section-heading"><div><span className="section-icon">⌁</span><h2>事件流</h2></div></div><div className="event-list">{events.slice(0, 7).map((event) => <div className="event-row" key={event.id}><div className={`event-mark ${event.type}`}/><div className="event-content"><div className="event-code">{event.code}</div><div className="event-desc">{event.text}</div><div className="event-meta"><span>{event.time}</span><i>·</i><span>{event.type}</span><span className="event-source">{event.source === 'user' ? 'user://map' : 'ontology://rover'}</span></div></div></div>)}</div></section>
-        </> : <section className="structure-section"><div className="section-heading"><div><span className="section-icon">⌁</span><h2>后端事件与推理</h2></div></div><div className="event-list">{events.map((event) => <div className="event-row" key={event.id}><div className={`event-mark ${event.type}`}/><div className="event-content"><div className="event-code">{event.code}</div><div className="event-desc">{event.text}</div><div className="event-meta"><span>{event.time}</span><i>·</i><span>{event.type}</span></div>{event.reasoning?.steps?.length > 0 && <div className="reasoning-steps"><b>推理过程</b>{event.reasoning.steps.map((step, index) => <div key={index}>{index + 1}. {step}</div>)}</div>}</div></div>)}</div></section>}
-        <div className="panel-spacer"/>
-        {selectedTab === '状态概览' && <div className="panel-foot"><span>ONTOLOGY ENGINE <b>v0.8.4</b></span><span>LATENCY <b>24 ms</b></span></div>}
+        <section className="events-section"><div className="section-heading"><div><span className="section-icon">⌁</span><h2>事件流</h2></div></div><div className="event-list">{events.map((event) => <div className="event-row" key={event.id}><div className={`event-mark ${event.type}`}/><div className="event-content"><div className="event-code">{event.code}</div><div className="event-desc">{event.text}</div><div className="event-meta"><span>{event.time}</span><i>·</i><span>{event.type}</span><span className="event-source">{event.source === 'user' ? 'user://map' : 'ontology://rover'}</span></div>{event.reasoning?.steps?.length > 0 && <div className="reasoning-steps"><b>推理过程</b>{event.reasoning.steps.map((step, index) => <div key={index}>{index + 1}. {step}</div>)}</div>}</div></div>)}</div></section>
       </aside>
     </div>
   </main>;
