@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from typing import Literal
 from backend.geometry import subtract_area
 from backend.reasoner import EventReasoner
-from backend.observation import OBSERVATION_RADIUS, observe_events, observed_region_events
+from backend.observation import OBSERVATION_RADIUS, observe_events, observed_region_events, visible_cells
 from backend.vehicle import Vehicle
 
 MAP_FILE = Path(__file__).resolve().parent.parent / "data" / "map.json"
@@ -51,31 +51,30 @@ vehicle = Vehicle(7.5, 24.5)
 route_index = 0
 region_events: list[dict] = []
 reasoner: EventReasoner | None = None
+simulator_time = 0.0
 
 
 async def simulation_loop() -> None:
-    global route_index
-    previous = asyncio.get_running_loop().time()
+    global route_index, simulator_time
+    tick = 0.1
     while True:
-        await asyncio.sleep(0.1)
-        now = asyncio.get_running_loop().time()
-        dt = min(now - previous, 0.25)
-        previous = now
+        await asyncio.sleep(tick)
+        simulator_time += tick
         previous_route_index = route_index
         if vehicle.running and route_index < len(path_points):
             target = path_points[route_index]
-            if vehicle.move_toward(target, dt):
+            if vehicle.move_toward(target, tick):
                 route_index += 1
-        observation_changed = await process_observation()
+        observation_changed = await process_observation(simulator_time)
         if not observation_changed and route_index != previous_route_index:
             await broadcast(route_update())
         if vehicle.running:
             await broadcast({"type": "vehicle.updated", "vehicle": vehicle.to_dict(), "running": vehicle.running, "route_index": route_index})
 
 
-async def process_observation() -> bool:
+async def process_observation(simulator_time: float) -> bool:
     """Only the sensor tick may turn world events into planner knowledge."""
-    if not refresh_observation():
+    if not refresh_observation(simulator_time):
         return False
     observation_event = add_event("MAP.EVENT_OBSERVED", "感知", "车辆观测到环境事件状态变化")
     observation_event["reasoning"] = {
@@ -126,17 +125,19 @@ def load_map() -> None:
     map_features = map_document.get("features", [])
     reasoner = EventReasoner()
     vehicle.known_event_cells.clear()
+    vehicle.event_last_seen.clear()
     vehicle.assessments.clear()
 
 
-def refresh_observation() -> bool:
+def refresh_observation(simulator_time: float) -> bool:
     """Update the vehicle's local event knowledge and derived planning layer."""
     assert reasoner is not None
     height = len(terrain_grid)
     width = len(terrain_grid[0]) if height else 0
+    visible = visible_cells(vehicle.position, width, height)
     observations = vehicle.known_event_cells.copy()
     observe_events(observations, vehicle.position, width, height, region_events)
-    return vehicle.observe(observations, terrain_grid, reasoner)
+    return vehicle.observe(observations, visible, terrain_grid, reasoner, simulator_time)
 
 
 def map_snapshot() -> dict:

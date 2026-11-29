@@ -8,6 +8,8 @@ from backend.observation import observed_region_events
 from backend.planner import plan_path
 from backend.reasoner import EventReasoner
 
+MEMORY_TTL_SECONDS = 60.0
+
 
 class Vehicle:
     """A vehicle reasons and plans from event observations supplied to it."""
@@ -18,6 +20,7 @@ class Vehicle:
         self.heading = 0.0
         self.running = False
         self.known_event_cells: dict[tuple[int, int], tuple[tuple[str, str], ...]] = {}
+        self.event_last_seen: dict[tuple[int, int], float] = {}
         self.assessments: dict[tuple[int, int], dict] = {}
 
     @property
@@ -42,13 +45,26 @@ class Vehicle:
     def observe(
         self,
         observed_cells: dict[tuple[int, int], tuple[tuple[str, str], ...]],
+        visible: set[tuple[int, int]],
         terrain: list[list[str]],
         reasoner: EventReasoner,
+        simulator_time: float,
     ) -> bool:
-        """Update local memory and reassess using only sensor-provided cells."""
-        if self.known_event_cells == observed_cells:
-            return False
+        """Refresh visible knowledge, retain unseen events briefly, then expire it."""
+        timestamp = simulator_time
+        previous = self.known_event_cells.copy()
+        for cell in visible:
+            if cell in observed_cells:
+                self.event_last_seen[cell] = timestamp
+            else:
+                self.event_last_seen.pop(cell, None)
         self.known_event_cells = observed_cells.copy()
+        expired = [cell for cell, seen_at in self.event_last_seen.items() if timestamp - seen_at >= MEMORY_TTL_SECONDS]
+        for cell in expired:
+            self.event_last_seen.pop(cell, None)
+            self.known_event_cells.pop(cell, None)
+        if self.known_event_cells == previous:
+            return False
         self.assessments = reasoner.assess(terrain, observed_region_events(self.known_event_cells))
         return True
 
