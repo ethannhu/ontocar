@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from backend.geometry import subtract_area
-from backend.observation import OBSERVATION_RADIUS, observe_events, observed_region_events, visible_cells
+from backend.observation import OBSERVATION_RADIUS, observe_events, observed_region_events, sensor_radius, visible_cells
 from backend.reasoner import EventReasoner
 from backend.types import Area, EventRecord, MapFeature, Point, RegionEvent
 from backend.vehicle import Vehicle
@@ -36,7 +36,7 @@ class GoalCommand(BaseModel):
 
 
 class RegionEventCommand(BaseModel):
-    event_type: Literal["rain", "collapse", "clear"]
+    event_type: Literal["rain", "fog", "snow", "ice", "night", "flood", "collapse", "clear"]
     x: int = Field(ge=0)
     y: int = Field(ge=0)
     width: int = Field(ge=1)
@@ -81,14 +81,13 @@ async def process_observation(simulator_time: float) -> bool:
     if not refresh_observation(simulator_time):
         return False
     observation_event = add_event("MAP.EVENT_OBSERVED", "感知", "车辆观测到环境事件状态变化")
-    observation_event["reasoning"] = {
-        "steps": [
-            "车辆传感器更新了观测范围内的事件格子。",
-            "根据已观测事件重新计算通行性评估；垮塌禁行，降雨增加松散地形代价。",
-            f"当前有 {len(vehicle.assessments)} 个已知通行性评估单元。",
-        ],
-        "assessment_count": len(vehicle.assessments),
-    }
+    assert reasoner is not None
+    observation_event["reasoning"] = reasoner.explain(
+        observed_region_events(vehicle.known_event_cells),
+        vehicle.assessments,
+        vehicle.sensor_radius,
+        vehicle.position,
+    )
     replan_current_goal()
     await broadcast(event_layer_update())
     await broadcast(route_update(observation_event))
@@ -131,6 +130,7 @@ def load_map() -> None:
     vehicle.known_event_cells.clear()
     vehicle.event_last_seen.clear()
     vehicle.assessments.clear()
+    vehicle.sensor_radius = OBSERVATION_RADIUS
 
 
 def refresh_observation(simulator_time: float) -> bool:
@@ -138,10 +138,13 @@ def refresh_observation(simulator_time: float) -> bool:
     assert reasoner is not None
     height = len(terrain_grid)
     width = len(terrain_grid[0]) if height else 0
-    visible = visible_cells(vehicle.position, width, height)
+    radius = sensor_radius(vehicle.position, vehicle.known_event_cells)
+    visible = visible_cells(vehicle.position, width, height, radius)
     observations = vehicle.known_event_cells.copy()
-    observe_events(observations, vehicle.position, width, height, region_events)
-    return vehicle.observe(observations, visible, terrain_grid, reasoner, simulator_time)
+    observe_events(observations, vehicle.position, width, height, region_events, radius)
+    changed = vehicle.observe(observations, visible, terrain_grid, reasoner, simulator_time)
+    vehicle.sensor_radius = sensor_radius(vehicle.position, vehicle.known_event_cells)
+    return changed
 
 
 def map_snapshot() -> dict[str, Any]:
@@ -316,7 +319,15 @@ async def create_region_event(command: RegionEventCommand) -> dict[str, Any]:
             await broadcast(route_update(events[0] if waypoints else None))
         return update
 
-    labels = {"rain": ("ENV.RAIN_STARTED", "环境", "下雨"), "collapse": ("HAZARD.COLLAPSE", "安全", "垮塌")}
+    labels = {
+        "rain": ("ENV.RAIN_STARTED", "环境", "下雨"),
+        "fog": ("ENV.FOG_HAZE", "环境", "雾霾"),
+        "snow": ("ENV.SNOW_COVER", "环境", "积雪"),
+        "ice": ("ENV.SNOW_ICE", "环境", "结冰"),
+        "night": ("ENV.NIGHT", "环境", "夜间"),
+        "flood": ("ENV.STANDING_WATER", "环境", "积水"),
+        "collapse": ("HAZARD.COLLAPSE", "安全", "垮塌"),
+    }
     code, kind, name = labels[command.event_type]
     region_event = {"id": event_id, "event_type": command.event_type, "area": area}
     region_events.append(region_event)

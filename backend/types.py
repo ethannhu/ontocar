@@ -3,7 +3,7 @@
 from typing import Literal, NotRequired, TypedDict
 
 CellPosition = tuple[int, int]
-EventType = Literal["rain", "collapse"]
+EventType = Literal["rain", "fog", "snow", "ice", "night", "flood", "collapse"]
 
 
 class Point(TypedDict):

@@ -20,6 +20,7 @@ class Vehicle:
         self.y = y
         self.heading = 0.0
         self.running = False
+        self.sensor_radius = 5.0
         self.known_event_cells: dict[CellPosition, tuple[tuple[str, EventType], ...]] = {}
         self.event_last_seen: dict[CellPosition, float] = {}
         self.assessments: dict[CellPosition, Assessment] = {}

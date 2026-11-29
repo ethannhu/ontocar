@@ -5,6 +5,19 @@ import math
 from backend.types import CellPosition, EventType, RegionEvent
 
 OBSERVATION_RADIUS = 5.0  # Map cells; map.json currently uses 1 metre per cell.
+FOG_RADIUS = 2.2
+NIGHT_RADIUS = 3.0
+
+
+def sensor_radius(position: tuple[float, float], known: dict[CellPosition, tuple[tuple[str, EventType], ...]], base: float = OBSERVATION_RADIUS) -> float:
+    """Shrink vision only after the vehicle itself has seen fog or night."""
+    kinds = {kind for _, kind in known.get((int(position[0]), int(position[1])), ())}
+    radius = base
+    if "fog" in kinds:
+        radius = min(radius, FOG_RADIUS)
+    if "night" in kinds:
+        radius = min(radius, NIGHT_RADIUS)
+    return radius
 
 
 def visible_cells(position: tuple[float, float], width: int, height: int, radius: float = OBSERVATION_RADIUS) -> set[CellPosition]:
