@@ -65,26 +65,42 @@ async def simulation_loop() -> None:
         now = asyncio.get_running_loop().time()
         dt = min(now - previous, 0.25)
         previous = now
-        if not vehicle_running or route_index >= len(path_points):
-            continue
         previous_route_index = route_index
-        target = path_points[route_index]
-        dx, dy = target["x"] - vehicle["x"], target["y"] - vehicle["y"]
-        distance = math.hypot(dx, dy)
-        if distance < 0.08:
-            route_index += 1
-        elif distance:
-            vehicle["heading"] = math.atan2(dy, dx)
-            step = min(distance, 1.2 * dt)
-            vehicle["x"] += dx / distance * step
-            vehicle["y"] += dy / distance * step
-        if refresh_observation():
-            replan_current_goal()
-            await broadcast(event_layer_update())
-            await broadcast(route_update(events[0] if waypoints else None))
-        elif route_index != previous_route_index:
+        if vehicle_running and route_index < len(path_points):
+            target = path_points[route_index]
+            dx, dy = target["x"] - vehicle["x"], target["y"] - vehicle["y"]
+            distance = math.hypot(dx, dy)
+            if distance < 0.08:
+                route_index += 1
+            elif distance:
+                vehicle["heading"] = math.atan2(dy, dx)
+                step = min(distance, 1.2 * dt)
+                vehicle["x"] += dx / distance * step
+                vehicle["y"] += dy / distance * step
+        observation_changed = await process_observation()
+        if not observation_changed and route_index != previous_route_index:
             await broadcast(route_update())
-        await broadcast({"type": "vehicle.updated", "vehicle": vehicle.copy(), "running": vehicle_running, "route_index": route_index})
+        if vehicle_running:
+            await broadcast({"type": "vehicle.updated", "vehicle": vehicle.copy(), "running": vehicle_running, "route_index": route_index})
+
+
+async def process_observation() -> bool:
+    """Only the sensor tick may turn world events into planner knowledge."""
+    if not refresh_observation():
+        return False
+    observation_event = add_event("MAP.EVENT_OBSERVED", "感知", "车辆观测到环境事件状态变化")
+    observation_event["reasoning"] = {
+        "steps": [
+            "车辆传感器更新了观测范围内的事件格子。",
+            "根据已观测事件重新计算通行性评估；垮塌禁行，降雨增加松散地形代价。",
+            f"当前有 {len(assessments)} 个已知通行性评估单元。",
+        ],
+        "assessment_count": len(assessments),
+    }
+    replan_current_goal()
+    await broadcast(event_layer_update())
+    await broadcast(route_update(observation_event))
+    return True
 
 
 @asynccontextmanager
@@ -121,7 +137,7 @@ def load_map() -> None:
     map_features = map_document.get("features", [])
     reasoner = EventReasoner()
     known_event_cells.clear()
-    refresh_observation()
+    assessments = {}
 
 
 def refresh_observation() -> bool:
@@ -131,7 +147,7 @@ def refresh_observation() -> bool:
     height = len(terrain_grid)
     width = len(terrain_grid[0]) if height else 0
     changed = observe_events(known_event_cells, (vehicle["x"], vehicle["y"]), width, height, region_events)
-    if changed or not assessments:
+    if changed:
         assessments = reasoner.assess(terrain_grid, observed_region_events(known_event_cells))
     return changed
 
@@ -294,7 +310,6 @@ async def create_region_event(command: RegionEventCommand) -> dict:
             for index, piece in enumerate(pieces):
                 remaining_regions.append({**region_event, "id": region_event["id"] if index == 0 else str(uuid4()), "area": piece})
         region_events[:] = remaining_regions
-        knowledge_changed = refresh_observation()
         removed_obstacles = []
         for key in list(overrides):
             x, y = (int(value) for value in key.split(","))
@@ -303,13 +318,11 @@ async def create_region_event(command: RegionEventCommand) -> dict:
                 del overrides[key]
         event = add_event("MAP.EVENTS_CLEARED", "系统", f"已清除范围内 {affected_regions} 个事件区域和 {len(removed_obstacles)} 个障碍标记", source="user")
         version += 1
-        if knowledge_changed or removed_obstacles:
+        if removed_obstacles:
             replan_current_goal()
         update = {"type": "region.events.cleared", "version": version, "event": event, "area": area, "removed_obstacles": removed_obstacles}
         await broadcast(update)
-        if knowledge_changed:
-            await broadcast(event_layer_update())
-        if knowledge_changed or removed_obstacles:
+        if removed_obstacles:
             await broadcast(route_update(events[0] if waypoints else None))
         return update
 
@@ -317,16 +330,10 @@ async def create_region_event(command: RegionEventCommand) -> dict:
     code, kind, name = labels[command.event_type]
     region_event = {"id": event_id, "event_type": command.event_type, "area": area}
     region_events.append(region_event)
-    knowledge_changed = refresh_observation()
     event = add_event(code, kind, f"{name}事件已作用于 {command.width}×{command.height} 格区域", source="user")
     version += 1
-    if knowledge_changed:
-        replan_current_goal()
     update = {"type": "region.event.created", "version": version, "event": event}
     await broadcast(update)
-    if knowledge_changed:
-        await broadcast(event_layer_update())
-        await broadcast(route_update(events[0] if waypoints else None))
     return update
 
 

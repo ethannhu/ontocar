@@ -44,9 +44,11 @@ class ObservationTests(unittest.TestCase):
         self.assertNotIn((20, 20), main.assessments)
         self.assertEqual(main.snapshot()["region_events"], [])
         main.vehicle.update(x=19.5, y=20.5)
-        self.assertTrue(main.refresh_observation())
+        self.assertTrue(asyncio.run(main.process_observation()))
         self.assertIn((20, 20), main.assessments)
         asyncio.run(main.create_region_event(main.RegionEventCommand(event_type="clear", x=20, y=20, width=1, height=1)))
+        self.assertIn((20, 20), main.assessments)
+        self.assertTrue(asyncio.run(main.process_observation()))
         self.assertNotIn((20, 20), main.assessments)
         main.region_events.clear()
 
