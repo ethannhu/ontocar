@@ -37,19 +37,19 @@ class ObservationTests(unittest.TestCase):
         main.region_events.clear()
         main.overrides.clear()
         main.waypoints.clear()
-        main.vehicle.update(x=1.5, y=1.5)
+        main.vehicle.x, main.vehicle.y = 1.5, 1.5
         main.load_map()
         command = main.RegionEventCommand(event_type="collapse", x=20, y=20, width=1, height=1)
         asyncio.run(main.create_region_event(command))
-        self.assertNotIn((20, 20), main.assessments)
+        self.assertNotIn((20, 20), main.vehicle.assessments)
         self.assertEqual(main.snapshot()["region_events"], [])
-        main.vehicle.update(x=19.5, y=20.5)
-        self.assertTrue(asyncio.run(main.process_observation()))
-        self.assertIn((20, 20), main.assessments)
+        main.vehicle.x, main.vehicle.y = 19.5, 20.5
+        self.assertTrue(asyncio.run(main.process_observation(0.1)))
+        self.assertIn((20, 20), main.vehicle.assessments)
         asyncio.run(main.create_region_event(main.RegionEventCommand(event_type="clear", x=20, y=20, width=1, height=1)))
-        self.assertIn((20, 20), main.assessments)
-        self.assertTrue(asyncio.run(main.process_observation()))
-        self.assertNotIn((20, 20), main.assessments)
+        self.assertIn((20, 20), main.vehicle.assessments)
+        self.assertTrue(asyncio.run(main.process_observation(0.2)))
+        self.assertNotIn((20, 20), main.vehicle.assessments)
         main.region_events.clear()
 
 

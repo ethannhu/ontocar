@@ -176,6 +176,7 @@ def snapshot() -> dict[str, Any]:
         "vehicle": vehicle.to_dict(),
         "simulator_time": simulator_time,
         "events": events[:12],
+        "world_region_events": [event.copy() for event in region_events],
         "region_events": observed_region_events(vehicle.known_event_cells),
         "assessments": list(vehicle.assessments.values()),
     }
@@ -308,7 +309,8 @@ async def create_region_event(command: RegionEventCommand) -> dict[str, Any]:
         version += 1
         if removed_obstacles:
             replan_current_goal()
-        update = {"type": "region.events.cleared", "version": version, "event": event, "area": area, "removed_obstacles": removed_obstacles}
+        update = {"type": "region.events.cleared", "version": version, "event": event, "area": area,
+                  "removed_obstacles": removed_obstacles, "world_region_events": [item.copy() for item in region_events]}
         await broadcast(update)
         if removed_obstacles:
             await broadcast(route_update(events[0] if waypoints else None))
@@ -320,7 +322,8 @@ async def create_region_event(command: RegionEventCommand) -> dict[str, Any]:
     region_events.append(region_event)
     event = add_event(code, kind, f"{name}事件已作用于 {command.width}×{command.height} 格区域", source="user")
     version += 1
-    update = {"type": "region.event.created", "version": version, "event": event}
+    update = {"type": "region.event.created", "version": version, "event": event,
+              "world_region_events": [item.copy() for item in region_events]}
     await broadcast(update)
     return update
 

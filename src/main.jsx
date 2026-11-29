@@ -15,6 +15,7 @@ function App() {
   const [mapData, setMapData] = useState(null);
   const [semanticOverrides, setSemanticOverrides] = useState({});
   const [regionEvents, setRegionEvents] = useState([]);
+  const [worldRegionEvents, setWorldRegionEvents] = useState([]);
   const [remoteWaypoints, setRemoteWaypoints] = useState([]);
   const [remotePath, setRemotePath] = useState([]);
   const [vehicle, setVehicle] = useState({ x: 7.5, y: 24.5, heading: 0 });
@@ -45,6 +46,7 @@ function App() {
         if (message.type === 'snapshot') {
           setSemanticOverrides(message.data.semantic_overrides || {});
           setRegionEvents(message.data.region_events || []);
+          setWorldRegionEvents(message.data.world_region_events || []);
           setRemoteWaypoints(message.data.waypoints || []);
           setRemotePath(message.data.path || []);
           setVehicle(message.data.vehicle);
@@ -73,8 +75,10 @@ function App() {
           if (message.event) prependEvent(message.event);
         } else if (message.type === 'region.event.created') {
           prependEvent(message.event);
+          setWorldRegionEvents(message.world_region_events || []);
         } else if (message.type === 'region.events.cleared') {
           prependEvent(message.event);
+          setWorldRegionEvents(message.world_region_events || []);
           setSemanticOverrides((prev) => {
             if (!message.removed_obstacles?.length) return prev;
             const next = { ...prev };
@@ -147,10 +151,10 @@ function App() {
             <option value="collapse">垮塌事件</option>
             <option value="clear">清除事件</option>
           </select>
-          <span>{eventType ? '拖拽框选事件范围' : '点击设置目标 · 拖动平移地图'}</span>
+          <span>{eventType ? '拖拽框选事件范围' : '点击设置目标 · 拖动平移地图'} · 框线：全局事件 · 填充：车辆已观测</span>
         </div>
         <div className="map-frame">
-          <PhaserMap mapData={mapData} semanticOverrides={semanticOverrides} regionEvents={regionEvents} waypoints={displayedWaypoints} path={path} vehicle={vehicle} enabled={running} eventType={eventType} onAddWaypoint={addWaypoint} onRegionSelected={addRegionEvent}/>
+          <PhaserMap mapData={mapData} semanticOverrides={semanticOverrides} regionEvents={regionEvents} worldRegionEvents={worldRegionEvents} waypoints={displayedWaypoints} path={path} vehicle={vehicle} enabled={running} eventType={eventType} onAddWaypoint={addWaypoint} onRegionSelected={addRegionEvent}/>
           {toast && <div className="toast"><span>✳</span>{toast}</div>}
         </div>
         <div className="bottom-cards">

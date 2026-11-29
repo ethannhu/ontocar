@@ -32,6 +32,7 @@ class FieldScene extends Phaser.Scene {
     this.panStart = null;
     this.selection = null;
     this.regionEvents = [];
+    this.worldRegionEvents = [];
     this.semanticOverrides = {};
     this.observationRadius = 5;
   }
@@ -39,6 +40,7 @@ class FieldScene extends Phaser.Scene {
     this.graphics = this.add.graphics();
     this.semanticGraphics = this.add.graphics();
     this.eventGraphics = this.add.graphics();
+    this.worldEventGraphics = this.add.graphics();
     this.routeGraphics = this.add.graphics();
     this.selectionGraphics = this.add.graphics();
     this.vehicleGraphics = this.add.graphics();
@@ -107,6 +109,7 @@ class FieldScene extends Phaser.Scene {
     this.renderMap();
     this.renderSemantic();
     this.renderEvents();
+    this.renderWorldEvents();
     this.renderRoute();
     this.renderVehicle();
   }
@@ -116,10 +119,11 @@ class FieldScene extends Phaser.Scene {
       y: Math.max(0, Math.min(this.rows - 1, Math.floor(point.y / tile))),
     };
   }
-  setData({ waypoints, path, vehicle, enabled, cells, features, regionEvents, semanticOverrides, eventType, observationRadius }) {
+  setData({ waypoints, path, vehicle, enabled, cells, features, regionEvents, worldRegionEvents, semanticOverrides, eventType, observationRadius }) {
     const routeChanged = waypoints !== this.waypoints || path !== this.path;
     const vehicleChanged = vehicle !== this.vehicle || enabled !== this.enabled || observationRadius !== this.observationRadius;
     const eventsChanged = regionEvents !== this.regionEvents;
+    const worldEventsChanged = worldRegionEvents !== this.worldRegionEvents;
     const semanticChanged = semanticOverrides !== this.semanticOverrides;
     this.waypoints = waypoints;
     this.path = path;
@@ -127,6 +131,7 @@ class FieldScene extends Phaser.Scene {
     this.enabled = enabled;
     this.eventType = eventType || '';
     this.regionEvents = regionEvents || [];
+    this.worldRegionEvents = worldRegionEvents || [];
     this.semanticOverrides = semanticOverrides || {};
     this.observationRadius = observationRadius || 5;
     const mapChanged = (cells && cells !== this.cells) || (features && features !== this.features);
@@ -135,6 +140,7 @@ class FieldScene extends Phaser.Scene {
     if (mapChanged) this.renderMap();
     if (semanticChanged) this.renderSemantic();
     if (eventsChanged) this.renderEvents();
+    if (worldEventsChanged) this.renderWorldEvents();
     if (routeChanged) this.renderRoute();
     if (vehicleChanged || routeChanged) this.renderVehicle();
   }
@@ -236,6 +242,17 @@ class FieldScene extends Phaser.Scene {
       }
     });
   }
+  renderWorldEvents() {
+    const g = this.worldEventGraphics;
+    g.clear();
+    this.worldRegionEvents.forEach(({ event_type, area }) => {
+      const x = area.x * tile, y = area.y * tile;
+      const width = area.width * tile, height = area.height * tile;
+      const color = event_type === 'rain' ? 0x75c8dc : 0xf0a267;
+      g.lineStyle(3, 0x101a18, 0.9).strokeRect(x + 2, y + 2, width - 4, height - 4);
+      g.lineStyle(2, color, 1).strokeRect(x + 2, y + 2, width - 4, height - 4);
+    });
+  }
   renderSelection() {
     const g = this.selectionGraphics;
     g.clear();
@@ -292,7 +309,7 @@ class FieldScene extends Phaser.Scene {
   }
 }
 
-function PhaserMap({ mapData, semanticOverrides, regionEvents, waypoints, path, vehicle, enabled, eventType, onAddWaypoint, onRegionSelected }) {
+function PhaserMap({ mapData, semanticOverrides, regionEvents, worldRegionEvents, waypoints, path, vehicle, enabled, eventType, onAddWaypoint, onRegionSelected }) {
   const host = useRef(null);
   const game = useRef(null);
   const addHandler = useRef(onAddWaypoint);
@@ -305,6 +322,7 @@ function PhaserMap({ mapData, semanticOverrides, regionEvents, waypoints, path, 
     scene.cells = mapData.cells;
     scene.features = mapData.features || [];
     scene.regionEvents = regionEvents;
+    scene.worldRegionEvents = worldRegionEvents;
     scene.semanticOverrides = semanticOverrides;
     scene.observationRadius = mapData.observation_radius || 5;
     scene.waypoints = waypoints;
@@ -331,10 +349,10 @@ function PhaserMap({ mapData, semanticOverrides, regionEvents, waypoints, path, 
   useEffect(() => {
     const scene = game.current?.scene.getScene('field');
     if (scene?.scene.isActive()) {
-      scene.setData({ waypoints, path, vehicle, enabled, eventType, cells: mapData?.cells, features: mapData?.features, regionEvents, semanticOverrides, observationRadius: mapData?.observation_radius });
+      scene.setData({ waypoints, path, vehicle, enabled, eventType, cells: mapData?.cells, features: mapData?.features, regionEvents, worldRegionEvents, semanticOverrides, observationRadius: mapData?.observation_radius });
       if (game.current?.canvas) game.current.canvas.style.cursor = eventType ? 'crosshair' : 'grab';
     }
-  }, [waypoints, path, vehicle, enabled, eventType, mapData?.cells, mapData?.features, mapData?.observation_radius, regionEvents, semanticOverrides]);
+  }, [waypoints, path, vehicle, enabled, eventType, mapData?.cells, mapData?.features, mapData?.observation_radius, regionEvents, worldRegionEvents, semanticOverrides]);
   return <div className="phaser-host" ref={host} />;
 }
 

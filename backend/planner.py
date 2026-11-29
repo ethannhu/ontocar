@@ -125,4 +125,7 @@ def plan_path(
         cells.append(current)
         current = came_from[current]
     cells.reverse()
-    return [{"x": x + 0.5, "y": y + 0.5} for x, y in cells]
+    # The vehicle is already inside the first cell. Steering back to its centre
+    # after every replan makes it visibly reverse whenever it has passed it.
+    remaining = cells[1:] if len(cells) > 1 else cells
+    return [{"x": x + 0.5, "y": y + 0.5} for x, y in remaining]
