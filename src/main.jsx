@@ -33,16 +33,23 @@ class FieldScene extends Phaser.Scene {
     this.panStart = null;
     this.selection = null;
     this.regionEvents = [];
+    this.semanticOverrides = {};
+    this.observationRadius = 5;
   }
   create() {
     this.graphics = this.add.graphics();
-    this.dynamicGraphics = this.add.graphics();
+    this.semanticGraphics = this.add.graphics();
+    this.eventGraphics = this.add.graphics();
+    this.routeGraphics = this.add.graphics();
+    this.selectionGraphics = this.add.graphics();
+    this.vehicleGraphics = this.add.graphics();
     this.input.on('pointerdown', (pointer) => {
       if (pointer.rightButtonDown() || !pointer.leftButtonDown()) return;
       if (this.eventType) {
         const point = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
         const cell = this.cellAt(point);
         this.selection = { pointerId: pointer.id, start: cell, end: cell };
+        this.renderSelection();
         this.game.canvas.style.cursor = 'crosshair';
         return;
       }
@@ -52,6 +59,7 @@ class FieldScene extends Phaser.Scene {
     this.input.on('pointermove', (pointer) => {
       if (this.selection && this.selection.pointerId === pointer.id && pointer.isDown) {
         this.selection.end = this.cellAt(this.cameras.main.getWorldPoint(pointer.x, pointer.y));
+        this.renderSelection();
         return;
       }
       const start = this.panStart;
@@ -73,6 +81,7 @@ class FieldScene extends Phaser.Scene {
         const x = Math.min(start.x, end.x), y = Math.min(start.y, end.y);
         this.onRegionSelected({ event_type: this.eventType, x, y, width: Math.abs(end.x - start.x) + 1, height: Math.abs(end.y - start.y) + 1 });
         this.selection = null;
+        this.renderSelection();
         this.game.canvas.style.cursor = this.eventType ? 'crosshair' : 'grab';
         return;
       }
@@ -88,6 +97,7 @@ class FieldScene extends Phaser.Scene {
     this.input.on('pointerupoutside', () => {
       this.panStart = null;
       this.selection = null;
+      this.renderSelection();
       this.game.canvas.style.cursor = 'grab';
     });
     this.input.mouse.disableContextMenu();
@@ -96,6 +106,10 @@ class FieldScene extends Phaser.Scene {
       camera.setZoom(Phaser.Math.Clamp(camera.zoom - dy * 0.001, 0.65, 1.8));
     });
     this.renderMap();
+    this.renderSemantic();
+    this.renderEvents();
+    this.renderRoute();
+    this.renderVehicle();
   }
   cellAt(point) {
     return {
@@ -103,17 +117,27 @@ class FieldScene extends Phaser.Scene {
       y: Math.max(0, Math.min(this.rows - 1, Math.floor(point.y / tile))),
     };
   }
-  setData({ waypoints, path, vehicle, enabled, cells, features, regionEvents, eventType }) {
+  setData({ waypoints, path, vehicle, enabled, cells, features, regionEvents, semanticOverrides, eventType, observationRadius }) {
+    const routeChanged = waypoints !== this.waypoints || path !== this.path;
+    const vehicleChanged = vehicle !== this.vehicle || enabled !== this.enabled || observationRadius !== this.observationRadius;
+    const eventsChanged = regionEvents !== this.regionEvents;
+    const semanticChanged = semanticOverrides !== this.semanticOverrides;
     this.waypoints = waypoints;
     this.path = path;
     this.vehicle = vehicle;
     this.enabled = enabled;
     this.eventType = eventType || '';
     this.regionEvents = regionEvents || [];
+    this.semanticOverrides = semanticOverrides || {};
+    this.observationRadius = observationRadius || 5;
     const mapChanged = (cells && cells !== this.cells) || (features && features !== this.features);
     if (cells && cells !== this.cells) this.cells = cells;
     if (features && features !== this.features) this.features = features;
     if (mapChanged) this.renderMap();
+    if (semanticChanged) this.renderSemantic();
+    if (eventsChanged) this.renderEvents();
+    if (routeChanged) this.renderRoute();
+    if (vehicleChanged || routeChanged) this.renderVehicle();
   }
   renderMap() {
     const g = this.graphics;
@@ -123,7 +147,6 @@ class FieldScene extends Phaser.Scene {
       const px = x * tile, py = y * tile;
       const cell = this.cells[y * this.cols + x];
       const type = cell?.terrain || 'unknown';
-      const semantic = cell?.semantic;
       const base = terrainColors[type] ?? terrainColors.unknown;
       g.fillStyle((x + y) % 2 ? base : (base + 0x020202), 1).fillRect(px, py, tile, tile);
       if (type === 'low_grass' && (x * 7 + y * 3) % 4 === 0) {
@@ -160,10 +183,6 @@ class FieldScene extends Phaser.Scene {
       } else if (type === 'sidewalk' || type === 'asphalt' || type === 'curb') {
         g.lineStyle(1, type === 'curb' ? 0xc3b798 : 0x5e625b, 0.65).strokeRect(px + 2, py + 2, tile - 4, tile - 4);
       }
-      if (semantic === 'obstacle') {
-        g.fillStyle(0xc45f4c, 0.48).fillRect(px + 2, py + 2, tile - 4, tile - 4);
-        g.lineStyle(2, 0xe78c6e, 0.8).strokeRect(px + 3, py + 3, tile - 6, tile - 6);
-      }
       g.lineStyle(1, 0x9bad7c, 0.055).strokeRect(px, py, tile, tile);
     }
     this.features.forEach((feature) => {
@@ -183,10 +202,20 @@ class FieldScene extends Phaser.Scene {
       }
     });
   }
-  update() {
-    const g = this.dynamicGraphics;
+  renderSemantic() {
+    const g = this.semanticGraphics;
     g.clear();
-    const vehicle = this.vehicle;
+    Object.entries(this.semanticOverrides).forEach(([key, semantic]) => {
+      if (semantic !== 'obstacle') return;
+      const [x, y] = key.split(',').map(Number);
+      const px = x * tile, py = y * tile;
+      g.fillStyle(0xc45f4c, 0.48).fillRect(px + 2, py + 2, tile - 4, tile - 4);
+      g.lineStyle(2, 0xe78c6e, 0.8).strokeRect(px + 3, py + 3, tile - 6, tile - 6);
+    });
+  }
+  renderEvents() {
+    const g = this.eventGraphics;
+    g.clear();
     this.regionEvents.forEach(({ event_type, area }) => {
       const x = area.x * tile, y = area.y * tile;
       const width = area.width * tile, height = area.height * tile;
@@ -207,6 +236,10 @@ class FieldScene extends Phaser.Scene {
         }
       }
     });
+  }
+  renderSelection() {
+    const g = this.selectionGraphics;
+    g.clear();
     if (this.selection) {
       const { start, end } = this.selection;
       const x = Math.min(start.x, end.x) * tile, y = Math.min(start.y, end.y) * tile;
@@ -216,13 +249,17 @@ class FieldScene extends Phaser.Scene {
       g.fillStyle(color, 0.24).fillRect(x, y, width, height);
       g.lineStyle(2, color, 1).strokeRect(x + 1, y + 1, width - 2, height - 2);
     }
-    g.lineStyle(4, 0x111713, 0.68).beginPath();
+  }
+  renderRoute() {
+    const g = this.routeGraphics;
+    g.clear();
     if (this.path.length > 0) {
-      g.moveTo((vehicle.x) * tile, vehicle.y * tile);
-      this.path.forEach((p) => g.lineTo(p.x * tile, p.y * tile));
+      const [first, ...rest] = this.path;
+      g.lineStyle(4, 0x111713, 0.68).beginPath().moveTo(first.x * tile, first.y * tile);
+      rest.forEach((p) => g.lineTo(p.x * tile, p.y * tile));
       g.strokePath();
-      g.lineStyle(2, 0xd5b85c, 0.9).beginPath().moveTo(vehicle.x * tile, vehicle.y * tile);
-      this.path.forEach((p) => g.lineTo(p.x * tile, p.y * tile));
+      g.lineStyle(2, 0xd5b85c, 0.9).beginPath().moveTo(first.x * tile, first.y * tile);
+      rest.forEach((p) => g.lineTo(p.x * tile, p.y * tile));
       g.strokePath();
     }
     this.waypoints.forEach((p, i) => {
@@ -233,10 +270,20 @@ class FieldScene extends Phaser.Scene {
       g.fillStyle(0x101510, 1).fillRect(x - 3, y - 3, 6, 6);
       g.fillStyle(0xf2f0d9, 1).fillRect(x - 1, y - 1, 2, 2);
     });
+  }
+  renderVehicle() {
+    const g = this.vehicleGraphics;
+    g.clear();
+    const vehicle = this.vehicle;
+    if (this.path.length > 0) {
+      const first = this.path[0];
+      g.lineStyle(4, 0x111713, 0.68).beginPath().moveTo(vehicle.x * tile, vehicle.y * tile).lineTo(first.x * tile, first.y * tile).strokePath();
+      g.lineStyle(2, 0xd5b85c, 0.9).beginPath().moveTo(vehicle.x * tile, vehicle.y * tile).lineTo(first.x * tile, first.y * tile).strokePath();
+    }
     // Vehicle shadow, body, cab, direction marker, and sensor radius.
     const vx = vehicle.x * tile, vy = vehicle.y * tile;
     g.fillStyle(0x080c09, 0.35).fillEllipse(vx + 2, vy + 5, 34, 24);
-    g.lineStyle(1, 0xe2bd5e, 0.18).strokeCircle(vx, vy, 33);
+    g.lineStyle(1, 0xe2bd5e, 0.3).strokeCircle(vx, vy, this.observationRadius * tile);
     g.fillStyle(0x17221b, 0.8).fillRect(vx - 16, vy - 11, 32, 22);
     g.fillStyle(this.enabled ? 0xd7a843 : 0x84877c, 1).fillRect(vx - 13, vy - 9, 26, 18);
     g.fillStyle(0x343a2d, 1).fillRect(vx - 5, vy - 7, 11, 14);
@@ -246,7 +293,7 @@ class FieldScene extends Phaser.Scene {
   }
 }
 
-function PhaserMap({ mapData, waypoints, path, vehicle, enabled, eventType, onAddWaypoint, onRegionSelected }) {
+function PhaserMap({ mapData, semanticOverrides, regionEvents, waypoints, path, vehicle, enabled, eventType, onAddWaypoint, onRegionSelected }) {
   const host = useRef(null);
   const game = useRef(null);
   const addHandler = useRef(onAddWaypoint);
@@ -258,7 +305,9 @@ function PhaserMap({ mapData, waypoints, path, vehicle, enabled, eventType, onAd
     const scene = new FieldScene(mapData.cols, mapData.rows);
     scene.cells = mapData.cells;
     scene.features = mapData.features || [];
-    scene.regionEvents = mapData.region_events || [];
+    scene.regionEvents = regionEvents;
+    scene.semanticOverrides = semanticOverrides;
+    scene.observationRadius = mapData.observation_radius || 5;
     scene.waypoints = waypoints;
     scene.path = path;
     scene.vehicle = vehicle;
@@ -283,16 +332,18 @@ function PhaserMap({ mapData, waypoints, path, vehicle, enabled, eventType, onAd
   useEffect(() => {
     const scene = game.current?.scene.getScene('field');
     if (scene?.scene.isActive()) {
-      scene.setData({ waypoints, path, vehicle, enabled, eventType, cells: mapData?.cells, features: mapData?.features, regionEvents: mapData?.region_events });
+      scene.setData({ waypoints, path, vehicle, enabled, eventType, cells: mapData?.cells, features: mapData?.features, regionEvents, semanticOverrides, observationRadius: mapData?.observation_radius });
       if (game.current?.canvas) game.current.canvas.style.cursor = eventType ? 'crosshair' : 'grab';
     }
-  }, [waypoints, path, vehicle, enabled, eventType, mapData?.cells, mapData?.features, mapData?.region_events]);
+  }, [waypoints, path, vehicle, enabled, eventType, mapData?.cells, mapData?.features, mapData?.observation_radius, regionEvents, semanticOverrides]);
   return <div className="phaser-host" ref={host} />;
 }
 
 
 function App() {
   const [mapData, setMapData] = useState(null);
+  const [semanticOverrides, setSemanticOverrides] = useState({});
+  const [regionEvents, setRegionEvents] = useState([]);
   const [remoteWaypoints, setRemoteWaypoints] = useState([]);
   const [remotePath, setRemotePath] = useState([]);
   const [vehicle, setVehicle] = useState({ x: 7.5, y: 24.5, heading: 0 });
@@ -306,61 +357,60 @@ function App() {
   const toastTimer = useRef(null);
   useEffect(() => {
     let socket;
+    let reconnectTimer;
     let active = true;
     fetch('/api/map').then((response) => response.json()).then((data) => {
       if (!active) return;
-      setMapData(data); setRemoteWaypoints(data.waypoints); setRemotePath(data.path || []); setVehicle(data.vehicle); setRunning(data.running); setEvents(data.events || []);
+      setMapData(data);
     }).catch(() => setConnection('后端未连接'));
     const connect = () => {
       socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
       socket.onopen = () => setConnection('已连接');
-      socket.onclose = () => { setConnection('重连中'); if (active) setTimeout(connect, 1500); };
+      socket.onclose = () => { if (active) { setConnection('重连中'); reconnectTimer = setTimeout(connect, 1500); } };
       socket.onerror = () => socket.close();
       socket.onmessage = ({ data }) => {
         const message = JSON.parse(data);
         if (message.type === 'snapshot') {
-          setMapData(message.data); setRemoteWaypoints(message.data.waypoints); setRemotePath(message.data.path || []); setVehicle(message.data.vehicle); setRunning(message.data.running); setEvents(message.data.events || []);
+          setSemanticOverrides(message.data.semantic_overrides || {});
+          setRegionEvents(message.data.region_events || []);
+          setRemoteWaypoints(message.data.waypoints || []);
+          setRemotePath(message.data.path || []);
+          setVehicle(message.data.vehicle);
+          setRunning(message.data.running);
+          setEvents(message.data.events || []);
         } else if (message.type === 'map.updated') {
-          setRemotePath(message.path || []);
           setEvents((prev) => [message.event, ...prev].slice(0, 12));
-          setMapData((prev) => {
-            if (!prev) return prev;
-            const cells = [...prev.cells];
-            if (message.cell.semantic) cells[message.cell.y * prev.cols + message.cell.x] = { ...cells[message.cell.y * prev.cols + message.cell.x], semantic: message.cell.semantic };
-            return { ...prev, version: message.version, cells };
+          setSemanticOverrides((prev) => {
+            const next = { ...prev };
+            const key = `${message.cell.x},${message.cell.y}`;
+            if (message.cell.semantic) next[key] = message.cell.semantic;
+            else delete next[key];
+            return next;
           });
+        } else if (message.type === 'events.updated') {
+          setRegionEvents(message.region_events || []);
         } else if (message.type === 'vehicle.updated') {
           setVehicle(message.vehicle);
           setRunning(message.running);
         } else if (message.type === 'route.updated') {
+          setRemoteWaypoints(message.waypoints || []);
           setRemotePath(message.path || []);
           if (message.event) setEvents((prev) => [message.event, ...prev].slice(0, 12));
         } else if (message.type === 'region.event.created') {
-          setRemotePath(message.path || []);
           setEvents((prev) => [message.event, ...prev].slice(0, 12));
         } else if (message.type === 'region.events.cleared') {
-          setRemotePath(message.path || []);
           setEvents((prev) => [message.event, ...prev].slice(0, 12));
+          setSemanticOverrides((prev) => {
+            if (!message.removed_obstacles?.length) return prev;
+            const next = { ...prev };
+            message.removed_obstacles.forEach((key) => { delete next[key]; });
+            return next;
+          });
         }
       };
     };
     connect();
-    const pollRoute = async () => {
-      try {
-        const response = await fetch('/api/map');
-        if (!response.ok) return;
-        const snapshot = await response.json();
-        if (active) {
-          setMapData(snapshot);
-          setRemoteWaypoints(snapshot.waypoints || []);
-          setRemotePath(snapshot.path || []);
-          setEvents(snapshot.events || []);
-        }
-      } catch { /* WebSocket connection status covers backend availability. */ }
-    };
-    pollRoute();
-    const routePoll = setInterval(pollRoute, 1000);
-    return () => { active = false; clearInterval(routePoll); socket?.close(); };
+    return () => { active = false; clearTimeout(reconnectTimer); socket?.close(); };
   }, []);
   const displayedWaypoints = remoteWaypoints;
   const path = remotePath;
@@ -421,7 +471,7 @@ function App() {
     <div className="workspace">
       <section className="map-column">
         <div className="map-frame">
-          <PhaserMap mapData={mapData} waypoints={displayedWaypoints} path={path} vehicle={vehicle} enabled={running} eventType={eventType} onAddWaypoint={addWaypoint} onRegionSelected={addRegionEvent}/>
+          <PhaserMap mapData={mapData} semanticOverrides={semanticOverrides} regionEvents={regionEvents} waypoints={displayedWaypoints} path={path} vehicle={vehicle} enabled={running} eventType={eventType} onAddWaypoint={addWaypoint} onRegionSelected={addRegionEvent}/>
           <div className="map-tools">
             <label htmlFor="map-event-type">地图操作</label>
             <select id="map-event-type" value={eventType} onChange={(e) => setEventType(e.target.value)}>

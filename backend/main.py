@@ -15,12 +15,12 @@ from typing import Literal
 from backend.planner import plan_path
 from backend.geometry import subtract_area
 from backend.reasoner import EventReasoner
+from backend.observation import OBSERVATION_RADIUS, observe_events, observed_region_events
 
 MAP_FILE = Path(__file__).resolve().parent.parent / "data" / "map.json"
 map_document: dict = {}
 terrain_grid: list[list[str]] = []
 map_features: list[dict] = []
-features_by_cell: dict[tuple[int, int], list[dict]] = {}
 
 
 class MapCommand(BaseModel):
@@ -54,6 +54,7 @@ route_index = 0
 region_events: list[dict] = []
 reasoner: EventReasoner | None = None
 assessments: dict[tuple[int, int], dict] = {}
+known_event_cells: dict[tuple[int, int], tuple[tuple[str, str], ...]] = {}
 
 
 async def simulation_loop() -> None:
@@ -66,6 +67,7 @@ async def simulation_loop() -> None:
         previous = now
         if not vehicle_running or route_index >= len(path_points):
             continue
+        previous_route_index = route_index
         target = path_points[route_index]
         dx, dy = target["x"] - vehicle["x"], target["y"] - vehicle["y"]
         distance = math.hypot(dx, dy)
@@ -76,6 +78,12 @@ async def simulation_loop() -> None:
             step = min(distance, 1.2 * dt)
             vehicle["x"] += dx / distance * step
             vehicle["y"] += dy / distance * step
+        if refresh_observation():
+            replan_current_goal()
+            await broadcast(event_layer_update())
+            await broadcast(route_update(events[0] if waypoints else None))
+        elif route_index != previous_route_index:
+            await broadcast(route_update())
         await broadcast({"type": "vehicle.updated", "vehicle": vehicle.copy(), "running": vehicle_running, "route_index": route_index})
 
 
@@ -101,7 +109,7 @@ app.add_middleware(
 
 
 def load_map() -> None:
-    global map_document, terrain_grid, map_features, features_by_cell, reasoner, assessments
+    global map_document, terrain_grid, map_features, reasoner, assessments
     with MAP_FILE.open("r", encoding="utf-8") as map_file:
         map_document = json.load(map_file)
     width, height = int(map_document["width"]), int(map_document["height"])
@@ -111,27 +119,29 @@ def load_map() -> None:
         for y in range(height)
     ]
     map_features = map_document.get("features", [])
-    features_by_cell = {}
-    for feature in map_features:
-        x, y = feature.get("cell", [-1, -1])
-        if 0 <= x < width and 0 <= y < height:
-            features_by_cell.setdefault((x, y), []).append(feature)
     reasoner = EventReasoner()
-    assessments = reasoner.assess(terrain_grid, region_events)
+    known_event_cells.clear()
+    refresh_observation()
 
 
-def refresh_assessments() -> None:
+def refresh_observation() -> bool:
+    """Update the vehicle's local event knowledge and derived planning layer."""
     global assessments
     assert reasoner is not None
-    assessments = reasoner.assess(terrain_grid, region_events)
+    height = len(terrain_grid)
+    width = len(terrain_grid[0]) if height else 0
+    changed = observe_events(known_event_cells, (vehicle["x"], vehicle["y"]), width, height, region_events)
+    if changed or not assessments:
+        assessments = reasoner.assess(terrain_grid, observed_region_events(known_event_cells))
+    return changed
 
 
-def snapshot() -> dict:
+def map_snapshot() -> dict:
     cells = []
     height, width = len(terrain_grid), len(terrain_grid[0]) if terrain_grid else 0
     for y in range(height):
         for x in range(width):
-            cells.append({"x": x, "y": y, "terrain": terrain_grid[y][x], "semantic": overrides.get(f"{x},{y}"), "features": features_by_cell.get((x, y), [])})
+            cells.append({"x": x, "y": y, "terrain": terrain_grid[y][x]})
     return {
         "map_id": map_document.get("map_id"),
         "resolution": map_document.get("resolution", 1.0),
@@ -139,19 +149,42 @@ def snapshot() -> dict:
         "terrain_legend": map_document.get("terrain_legend", {}),
         "feature_legend": map_document.get("feature_legend", {}),
         "features": map_features,
-        "version": version,
         "cols": width,
         "rows": height,
         "cells": cells,
+        "observation_radius": OBSERVATION_RADIUS,
+    }
+
+
+def snapshot() -> dict:
+    """Mutable layers sent on WebSocket connect and reconnect."""
+    return {
+        "version": version,
+        "semantic_overrides": overrides.copy(),
         "waypoints": waypoints,
         "path": path_points[route_index:],
         "route_index": route_index,
         "running": vehicle_running,
         "vehicle": vehicle.copy(),
         "events": events[:12],
-        "region_events": region_events,
+        "region_events": observed_region_events(known_event_cells),
         "assessments": list(assessments.values()),
     }
+
+
+def event_layer_update() -> dict:
+    return {
+        "type": "events.updated",
+        "region_events": observed_region_events(known_event_cells),
+        "assessments": list(assessments.values()),
+    }
+
+
+def route_update(event: dict | None = None) -> dict:
+    update = {"type": "route.updated", "waypoints": waypoints, "path": path_points[route_index:], "route_index": route_index}
+    if event is not None:
+        update["event"] = event
+    return update
 
 
 async def broadcast(message: dict) -> None:
@@ -172,7 +205,7 @@ async def health() -> dict:
 
 @app.get("/api/map")
 async def get_map() -> dict:
-    return snapshot()
+    return map_snapshot()
 
 
 @app.get("/api/navigation/route")
@@ -194,6 +227,7 @@ async def map_click(command: MapCommand) -> dict:
         raise HTTPException(status_code=400, detail="action 只支持 goal 或 obstacle")
     version += 1
     replan_current_goal()
+    planner_event = events[0] if waypoints else None
     event = {
         "id": str(uuid4()), "code": code, "type": kind, "text": text,
         "time": datetime.now(timezone.utc).astimezone().strftime("%H:%M:%S"),
@@ -201,8 +235,9 @@ async def map_click(command: MapCommand) -> dict:
     }
     events.insert(0, event)
     del events[12:]
-    update = {"type": "map.updated", "version": version, "event": event, "waypoints": waypoints, "path": path_points[route_index:], "cell": {"x": command.x, "y": command.y, "semantic": overrides.get(f"{command.x},{command.y}")}}
+    update = {"type": "map.updated", "version": version, "event": event, "cell": {"x": command.x, "y": command.y, "semantic": overrides.get(f"{command.x},{command.y}")}}
     await broadcast(update)
+    await broadcast(route_update(planner_event))
     return update
 
 
@@ -236,7 +271,7 @@ async def set_goal(command: GoalCommand) -> dict:
     waypoints = [{"x": x, "y": y}]
     set_path(candidate)
     add_event("NAV.GOAL_SET", "决策", f"导航目标已设置为 ({x:g}, {y:g})")
-    update = {"type": "route.updated", "waypoints": waypoints, "path": path_points, "route_index": route_index, "event": events[0]}
+    update = route_update(events[0])
     await broadcast(update)
     return update
 
@@ -259,7 +294,7 @@ async def create_region_event(command: RegionEventCommand) -> dict:
             for index, piece in enumerate(pieces):
                 remaining_regions.append({**region_event, "id": region_event["id"] if index == 0 else str(uuid4()), "area": piece})
         region_events[:] = remaining_regions
-        refresh_assessments()
+        knowledge_changed = refresh_observation()
         removed_obstacles = []
         for key in list(overrides):
             x, y = (int(value) for value in key.split(","))
@@ -267,25 +302,31 @@ async def create_region_event(command: RegionEventCommand) -> dict:
                 removed_obstacles.append(key)
                 del overrides[key]
         event = add_event("MAP.EVENTS_CLEARED", "系统", f"已清除范围内 {affected_regions} 个事件区域和 {len(removed_obstacles)} 个障碍标记", source="user")
-        event["area"] = area
         version += 1
-        if affected_regions or removed_obstacles:
+        if knowledge_changed or removed_obstacles:
             replan_current_goal()
-        update = {"type": "region.events.cleared", "version": version, "event": event, "region_events": region_events, "assessments": list(assessments.values()), "area": area, "path": path_points[route_index:]}
+        update = {"type": "region.events.cleared", "version": version, "event": event, "area": area, "removed_obstacles": removed_obstacles}
         await broadcast(update)
+        if knowledge_changed:
+            await broadcast(event_layer_update())
+        if knowledge_changed or removed_obstacles:
+            await broadcast(route_update(events[0] if waypoints else None))
         return update
 
     labels = {"rain": ("ENV.RAIN_STARTED", "环境", "下雨"), "collapse": ("HAZARD.COLLAPSE", "安全", "垮塌")}
     code, kind, name = labels[command.event_type]
     region_event = {"id": event_id, "event_type": command.event_type, "area": area}
     region_events.append(region_event)
-    refresh_assessments()
+    knowledge_changed = refresh_observation()
     event = add_event(code, kind, f"{name}事件已作用于 {command.width}×{command.height} 格区域", source="user")
-    event["area"] = area
     version += 1
-    replan_current_goal()
-    update = {"type": "region.event.created", "version": version, "event": event, "region_event": region_event, "assessments": list(assessments.values()), "path": path_points[route_index:]}
+    if knowledge_changed:
+        replan_current_goal()
+    update = {"type": "region.event.created", "version": version, "event": event}
     await broadcast(update)
+    if knowledge_changed:
+        await broadcast(event_layer_update())
+        await broadcast(route_update(events[0] if waypoints else None))
     return update
 
 
