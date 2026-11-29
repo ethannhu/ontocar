@@ -11,6 +11,8 @@ import heapq
 import math
 from itertools import count
 
+from backend.types import Assessment, CellPosition, MapFeature, Point
+
 
 # PathRegion-like surfaces are cheap. Natural cover and loose surfaces cost
 # more. Open water, rock, barriers and obstacle objects cannot be crossed.
@@ -45,12 +47,12 @@ def _octile(a: tuple[int, int], b: tuple[int, int]) -> float:
 
 def plan_path(
     terrain: list[list[str]],
-    features: list[dict],
+    features: list[MapFeature],
     overrides: dict[str, str],
-    assessments: dict[tuple[int, int], dict],
+    assessments: dict[CellPosition, Assessment],
     start: tuple[float, float],
     goal: tuple[float, float],
-) -> list[dict] | None:
+) -> list[Point] | None:
     """Return cell-center coordinates from the vehicle to the goal, or None."""
     height = len(terrain)
     width = len(terrain[0]) if height else 0
@@ -90,8 +92,8 @@ def plan_path(
     serial = count()
     frontier: list[tuple[float, int, tuple[int, int]]] = []
     heapq.heappush(frontier, (_octile(start_cell, goal_cell), next(serial), start_cell))
-    came_from: dict[tuple[int, int], tuple[int, int] | None] = {start_cell: None}
-    cost_so_far = {start_cell: 0.0}
+    came_from: dict[CellPosition, CellPosition | None] = {start_cell: None}
+    cost_so_far: dict[CellPosition, float] = {start_cell: 0.0}
 
     while frontier:
         _, _, current = heapq.heappop(frontier)

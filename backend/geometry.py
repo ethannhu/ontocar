@@ -1,4 +1,7 @@
-def subtract_area(source: dict, cutter: dict) -> list[dict]:
+from backend.types import Area
+
+
+def subtract_area(source: Area, cutter: Area) -> list[Area]:
     """Subtract a half-open rectangle from another, returning up to four pieces."""
     sx1, sy1 = source["x"], source["y"]
     sx2, sy2 = sx1 + source["width"], sy1 + source["height"]

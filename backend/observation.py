@@ -2,10 +2,12 @@
 
 import math
 
+from backend.types import CellPosition, EventType, RegionEvent
+
 OBSERVATION_RADIUS = 5.0  # Map cells; map.json currently uses 1 metre per cell.
 
 
-def visible_cells(position: tuple[float, float], width: int, height: int, radius: float = OBSERVATION_RADIUS) -> set[tuple[int, int]]:
+def visible_cells(position: tuple[float, float], width: int, height: int, radius: float = OBSERVATION_RADIUS) -> set[CellPosition]:
     """Cells whose centres are within the vehicle's circular sensor range."""
     px, py = position
     return {
@@ -17,11 +19,11 @@ def visible_cells(position: tuple[float, float], width: int, height: int, radius
 
 
 def observe_events(
-    known: dict[tuple[int, int], tuple[tuple[str, str], ...]],
+    known: dict[CellPosition, tuple[tuple[str, EventType], ...]],
     position: tuple[float, float],
     width: int,
     height: int,
-    active_events: list[dict],
+    active_events: list[RegionEvent],
     radius: float = OBSERVATION_RADIUS,
 ) -> bool:
     """Refresh visible cells from ground truth; retain observations elsewhere."""
@@ -42,7 +44,7 @@ def observe_events(
     return changed
 
 
-def observed_region_events(known: dict[tuple[int, int], tuple[tuple[str, str], ...]]) -> list[dict]:
+def observed_region_events(known: dict[CellPosition, tuple[tuple[str, EventType], ...]]) -> list[RegionEvent]:
     """Represent known event cells as regions for the reasoner and map UI."""
     return [
         {"id": event_id, "event_type": event_type, "area": {"x": x, "y": y, "width": 1, "height": 1}}

@@ -9,6 +9,8 @@ from __future__ import annotations
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from backend.types import Assessment, CellPosition, RegionEvent
+
 CORE = "https://example.org/goose-semantic-map/core#"
 ATLAS = "http://www.semanticweb.org/ATLAS/ontologies/2023/3/v205#"
 RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
@@ -34,11 +36,11 @@ class EventReasoner:
         if rain_parent is None or rain_parent.get(f"{{{RDF}}}resource") != ATLAS + "weather":
             raise ValueError("Ontology does not classify rain as weather")
 
-    def assess(self, terrain: list[list[str]], region_events: list[dict]) -> dict[tuple[int, int], dict]:
+    def assess(self, terrain: list[list[str]], region_events: list[RegionEvent]) -> dict[CellPosition, Assessment]:
         """Recompute current cell assessments from active events, with provenance."""
         height = len(terrain)
         width = len(terrain[0]) if height else 0
-        result: dict[tuple[int, int], dict] = {}
+        result: dict[CellPosition, Assessment] = {}
         for event in region_events:
             kind = event.get("event_type")
             if kind not in {"rain", "collapse"}:

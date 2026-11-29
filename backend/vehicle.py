@@ -7,6 +7,7 @@ import math
 from backend.observation import observed_region_events
 from backend.planner import plan_path
 from backend.reasoner import EventReasoner
+from backend.types import Assessment, CellPosition, EventType, MapFeature, Point, VehicleState
 
 MEMORY_TTL_SECONDS = 60.0
 
@@ -19,15 +20,15 @@ class Vehicle:
         self.y = y
         self.heading = 0.0
         self.running = False
-        self.known_event_cells: dict[tuple[int, int], tuple[tuple[str, str], ...]] = {}
-        self.event_last_seen: dict[tuple[int, int], float] = {}
-        self.assessments: dict[tuple[int, int], dict] = {}
+        self.known_event_cells: dict[CellPosition, tuple[tuple[str, EventType], ...]] = {}
+        self.event_last_seen: dict[CellPosition, float] = {}
+        self.assessments: dict[CellPosition, Assessment] = {}
 
     @property
     def position(self) -> tuple[float, float]:
         return self.x, self.y
 
-    def move_toward(self, target: dict, elapsed: float) -> bool:
+    def move_toward(self, target: Point, elapsed: float) -> bool:
         dx, dy = target["x"] - self.x, target["y"] - self.y
         distance = math.hypot(dx, dy)
         if distance < 0.08:
@@ -39,13 +40,13 @@ class Vehicle:
             self.y += dy / distance * step
         return False
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> VehicleState:
         return {"x": self.x, "y": self.y, "heading": self.heading}
 
     def observe(
         self,
-        observed_cells: dict[tuple[int, int], tuple[tuple[str, str], ...]],
-        visible: set[tuple[int, int]],
+        observed_cells: dict[CellPosition, tuple[tuple[str, EventType], ...]],
+        visible: set[CellPosition],
         terrain: list[list[str]],
         reasoner: EventReasoner,
         simulator_time: float,
@@ -72,7 +73,7 @@ class Vehicle:
         self,
         goal: tuple[float, float],
         terrain: list[list[str]],
-        features: list[dict],
+        features: list[MapFeature],
         overrides: dict[str, str],
-    ) -> list[dict] | None:
+    ) -> list[Point] | None:
         return plan_path(terrain, features, overrides, self.assessments, self.position, goal)

@@ -2,30 +2,32 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timezone
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any, Literal
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-from typing import Literal
+
 from backend.geometry import subtract_area
-from backend.reasoner import EventReasoner
 from backend.observation import OBSERVATION_RADIUS, observe_events, observed_region_events, visible_cells
+from backend.reasoner import EventReasoner
+from backend.types import Area, EventRecord, MapFeature, Point, RegionEvent
 from backend.vehicle import Vehicle
 
 MAP_FILE = Path(__file__).resolve().parent.parent / "data" / "map.json"
-map_document: dict = {}
+map_document: dict[str, Any] = {}
 terrain_grid: list[list[str]] = []
-map_features: list[dict] = []
+map_features: list[MapFeature] = []
 
 
 class MapCommand(BaseModel):
     x: int = Field(ge=0)
     y: int = Field(ge=0)
-    action: str = "goal"
+    action: Literal["goal", "obstacle"] = "goal"
 
 
 class GoalCommand(BaseModel):
@@ -42,14 +44,14 @@ class RegionEventCommand(BaseModel):
 
 
 clients: set[WebSocket] = set()
-events: list[dict] = []
-waypoints: list[dict] = []
-path_points: list[dict] = []
+events: list[EventRecord] = []
+waypoints: list[Point] = []
+path_points: list[Point] = []
 overrides: dict[str, str] = {}
 version = 1
 vehicle = Vehicle(7.5, 24.5)
 route_index = 0
-region_events: list[dict] = []
+region_events: list[RegionEvent] = []
 reasoner: EventReasoner | None = None
 simulator_time = 0.0
 
@@ -142,7 +144,7 @@ def refresh_observation(simulator_time: float) -> bool:
     return vehicle.observe(observations, visible, terrain_grid, reasoner, simulator_time)
 
 
-def map_snapshot() -> dict:
+def map_snapshot() -> dict[str, Any]:
     cells = []
     height, width = len(terrain_grid), len(terrain_grid[0]) if terrain_grid else 0
     for y in range(height):
@@ -162,7 +164,7 @@ def map_snapshot() -> dict:
     }
 
 
-def snapshot() -> dict:
+def snapshot() -> dict[str, Any]:
     """Mutable layers sent on WebSocket connect and reconnect."""
     return {
         "version": version,
@@ -179,7 +181,7 @@ def snapshot() -> dict:
     }
 
 
-def event_layer_update() -> dict:
+def event_layer_update() -> dict[str, Any]:
     return {
         "type": "events.updated",
         "region_events": observed_region_events(vehicle.known_event_cells),
@@ -187,14 +189,14 @@ def event_layer_update() -> dict:
     }
 
 
-def route_update(event: dict | None = None) -> dict:
+def route_update(event: EventRecord | None = None) -> dict[str, Any]:
     update = {"type": "route.updated", "waypoints": waypoints, "path": path_points[route_index:], "route_index": route_index}
     if event is not None:
         update["event"] = event
     return update
 
 
-async def broadcast(message: dict) -> None:
+async def broadcast(message: dict[str, Any]) -> None:
     stale = []
     for client in clients:
         try:
@@ -206,32 +208,29 @@ async def broadcast(message: dict) -> None:
 
 
 @app.get("/api/health")
-async def health() -> dict:
+async def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
 @app.get("/api/map")
-async def get_map() -> dict:
+async def get_map() -> dict[str, Any]:
     return map_snapshot()
 
 
 @app.get("/api/navigation/route")
-async def get_route() -> dict:
+async def get_route() -> dict[str, Any]:
     return {"waypoints": waypoints, "path": path_points[route_index:], "route_index": route_index}
 
 
 @app.post("/api/events/map-click")
-async def map_click(command: MapCommand) -> dict:
+async def map_click(command: MapCommand) -> dict[str, Any]:
     global version
     if command.x >= len(terrain_grid[0]) or command.y >= len(terrain_grid):
         raise HTTPException(status_code=422, detail="格子坐标超出地图范围")
     if command.action == "goal":
         raise HTTPException(status_code=400, detail="目标点请通过前端路线编辑后发布")
-    elif command.action == "obstacle":
-        overrides[f"{command.x},{command.y}"] = "obstacle"
-        code, kind, text = "MAP.OBSTACLE_MARKED", "感知", f"格子 ({command.x}, {command.y}) 已标记为障碍"
-    else:
-        raise HTTPException(status_code=400, detail="action 只支持 goal 或 obstacle")
+    overrides[f"{command.x},{command.y}"] = "obstacle"
+    code, kind, text = "MAP.OBSTACLE_MARKED", "感知", f"格子 ({command.x}, {command.y}) 已标记为障碍"
     version += 1
     replan_current_goal()
     planner_event = events[0] if waypoints else None
@@ -249,7 +248,7 @@ async def map_click(command: MapCommand) -> dict:
 
 
 @app.post("/api/vehicle/start")
-async def start_vehicle() -> dict:
+async def start_vehicle() -> dict[str, Any]:
     vehicle.running = True
     update = {"type": "vehicle.updated", "vehicle": vehicle.to_dict(), "running": vehicle.running, "route_index": route_index}
     await broadcast(update)
@@ -257,7 +256,7 @@ async def start_vehicle() -> dict:
 
 
 @app.post("/api/vehicle/stop")
-async def stop_vehicle() -> dict:
+async def stop_vehicle() -> dict[str, Any]:
     vehicle.running = False
     update = {"type": "vehicle.updated", "vehicle": vehicle.to_dict(), "running": vehicle.running, "route_index": route_index}
     await broadcast(update)
@@ -265,7 +264,7 @@ async def stop_vehicle() -> dict:
 
 
 @app.post("/api/navigation/goal")
-async def set_goal(command: GoalCommand) -> dict:
+async def set_goal(command: GoalCommand) -> dict[str, Any]:
     global waypoints
     x, y = command.x, command.y
     if x >= len(terrain_grid[0]) or y >= len(terrain_grid):
@@ -282,13 +281,13 @@ async def set_goal(command: GoalCommand) -> dict:
 
 
 @app.post("/api/events/region")
-async def create_region_event(command: RegionEventCommand) -> dict:
+async def create_region_event(command: RegionEventCommand) -> dict[str, Any]:
     global version
     height, width = len(terrain_grid), len(terrain_grid[0]) if terrain_grid else 0
     if command.x + command.width > width or command.y + command.height > height:
         raise HTTPException(status_code=422, detail="事件范围超出地图边界")
     event_id = str(uuid4())
-    area = {"x": command.x, "y": command.y, "width": command.width, "height": command.height}
+    area: Area = {"x": command.x, "y": command.y, "width": command.width, "height": command.height}
     if command.event_type == "clear":
         affected_regions = 0
         remaining_regions = []
@@ -326,7 +325,7 @@ async def create_region_event(command: RegionEventCommand) -> dict:
     return update
 
 
-def set_path(new_path: list[dict]) -> None:
+def set_path(new_path: list[Point]) -> None:
     global path_points, route_index
     path_points = new_path
     route_index = 0
@@ -346,7 +345,7 @@ def replan_current_goal() -> bool:
     return True
 
 
-def add_event(code: str, kind: str, text: str, source: str = "backend") -> dict:
+def add_event(code: str, kind: str, text: str, source: str = "backend") -> EventRecord:
     event = {
         "id": str(uuid4()), "code": code, "type": kind, "text": text,
         "time": datetime.now(timezone.utc).astimezone().strftime("%H:%M:%S"),
