@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from typing import Literal
 from backend.planner import plan_path
 from backend.geometry import subtract_area
+from backend.reasoner import EventReasoner
 
 MAP_FILE = Path(__file__).resolve().parent.parent / "data" / "map.json"
 map_document: dict = {}
@@ -51,6 +52,8 @@ vehicle = {"x": 7.5, "y": 24.5, "heading": 0.0}
 vehicle_running = False
 route_index = 0
 region_events: list[dict] = []
+reasoner: EventReasoner | None = None
+assessments: dict[tuple[int, int], dict] = {}
 
 
 async def simulation_loop() -> None:
@@ -98,7 +101,7 @@ app.add_middleware(
 
 
 def load_map() -> None:
-    global map_document, terrain_grid, map_features, features_by_cell
+    global map_document, terrain_grid, map_features, features_by_cell, reasoner, assessments
     with MAP_FILE.open("r", encoding="utf-8") as map_file:
         map_document = json.load(map_file)
     width, height = int(map_document["width"]), int(map_document["height"])
@@ -113,6 +116,14 @@ def load_map() -> None:
         x, y = feature.get("cell", [-1, -1])
         if 0 <= x < width and 0 <= y < height:
             features_by_cell.setdefault((x, y), []).append(feature)
+    reasoner = EventReasoner()
+    assessments = reasoner.assess(terrain_grid, region_events)
+
+
+def refresh_assessments() -> None:
+    global assessments
+    assert reasoner is not None
+    assessments = reasoner.assess(terrain_grid, region_events)
 
 
 def snapshot() -> dict:
@@ -139,6 +150,7 @@ def snapshot() -> dict:
         "vehicle": vehicle.copy(),
         "events": events[:12],
         "region_events": region_events,
+        "assessments": list(assessments.values()),
     }
 
 
@@ -218,7 +230,7 @@ async def set_goal(command: GoalCommand) -> dict:
     x, y = command.x, command.y
     if x >= len(terrain_grid[0]) or y >= len(terrain_grid):
         raise HTTPException(status_code=422, detail="目标点超出地图范围")
-    candidate = plan_path(terrain_grid, map_features, overrides, region_events, (vehicle["x"], vehicle["y"]), (x, y))
+    candidate = plan_path(terrain_grid, map_features, overrides, assessments, (vehicle["x"], vehicle["y"]), (x, y))
     if candidate is None:
         raise HTTPException(status_code=409, detail=f"目标点 ({x}, {y}) 不可达或位于障碍区域")
     waypoints = [{"x": x, "y": y}]
@@ -247,6 +259,7 @@ async def create_region_event(command: RegionEventCommand) -> dict:
             for index, piece in enumerate(pieces):
                 remaining_regions.append({**region_event, "id": region_event["id"] if index == 0 else str(uuid4()), "area": piece})
         region_events[:] = remaining_regions
+        refresh_assessments()
         removed_obstacles = []
         for key in list(overrides):
             x, y = (int(value) for value in key.split(","))
@@ -258,7 +271,7 @@ async def create_region_event(command: RegionEventCommand) -> dict:
         version += 1
         if affected_regions or removed_obstacles:
             replan_current_goal()
-        update = {"type": "region.events.cleared", "version": version, "event": event, "region_events": region_events, "area": area, "path": path_points[route_index:]}
+        update = {"type": "region.events.cleared", "version": version, "event": event, "region_events": region_events, "assessments": list(assessments.values()), "area": area, "path": path_points[route_index:]}
         await broadcast(update)
         return update
 
@@ -266,11 +279,12 @@ async def create_region_event(command: RegionEventCommand) -> dict:
     code, kind, name = labels[command.event_type]
     region_event = {"id": event_id, "event_type": command.event_type, "area": area}
     region_events.append(region_event)
+    refresh_assessments()
     event = add_event(code, kind, f"{name}事件已作用于 {command.width}×{command.height} 格区域", source="user")
     event["area"] = area
     version += 1
     replan_current_goal()
-    update = {"type": "region.event.created", "version": version, "event": event, "region_event": region_event, "path": path_points[route_index:]}
+    update = {"type": "region.event.created", "version": version, "event": event, "region_event": region_event, "assessments": list(assessments.values()), "path": path_points[route_index:]}
     await broadcast(update)
     return update
 
@@ -285,7 +299,7 @@ def replan_current_goal() -> bool:
     if not waypoints:
         return True
     goal = waypoints[-1]
-    new_path = plan_path(terrain_grid, map_features, overrides, region_events, (vehicle["x"], vehicle["y"]), (goal["x"], goal["y"]))
+    new_path = plan_path(terrain_grid, map_features, overrides, assessments, (vehicle["x"], vehicle["y"]), (goal["x"], goal["y"]))
     if new_path is None:
         set_path([])
         add_event("PLANNER.NO_PATH", "规划", "环境变化后目标当前不可达")

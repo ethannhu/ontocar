@@ -36,7 +36,6 @@ TERRAIN_COST = {
 }
 BLOCKED_TERRAIN = {"water", "rock", "hedge"}
 BLOCKED_FEATURES = {"rock", "tree_trunk", "tree_root", "fence", "debris"}
-RAIN_SLOW_TERRAIN = {"soil", "gravel", "crops", "high_grass", "low_grass"}
 
 
 def _octile(a: tuple[int, int], b: tuple[int, int]) -> float:
@@ -48,7 +47,7 @@ def plan_path(
     terrain: list[list[str]],
     features: list[dict],
     overrides: dict[str, str],
-    region_events: list[dict],
+    assessments: dict[tuple[int, int], dict],
     start: tuple[float, float],
     goal: tuple[float, float],
 ) -> list[dict] | None:
@@ -69,30 +68,19 @@ def plan_path(
         label = feature.get("label")
         if label in BLOCKED_FEATURES:
             blocked_cells.add((x, y))
-    for region_event in region_events:
-        if region_event.get("event_type") != "collapse":
-            continue
-        area = region_event["area"]
-        for y in range(area["y"], area["y"] + area["height"]):
-            for x in range(area["x"], area["x"] + area["width"]):
-                blocked_cells.add((x, y))
-
-    rain_areas = [event["area"] for event in region_events if event.get("event_type") == "rain"]
-
     def cost_at(cell: tuple[int, int]) -> float | None:
         x, y = cell
+        assessment = assessments.get(cell)
         if cell != start_cell and (
             terrain[y][x] in BLOCKED_TERRAIN
             or overrides.get(f"{x},{y}") == "obstacle"
             or cell in blocked_cells
+            or (assessment is not None and assessment["cost_multiplier"] is None)
         ):
             return None
         cost = TERRAIN_COST.get(terrain[y][x], 2.5)
-        if terrain[y][x] in RAIN_SLOW_TERRAIN and any(
-            area["x"] <= x < area["x"] + area["width"] and area["y"] <= y < area["y"] + area["height"]
-            for area in rain_areas
-        ):
-            cost *= 1.8
+        if assessment and assessment["cost_multiplier"] is not None:
+            cost *= assessment["cost_multiplier"]
         return cost
 
     if cost_at(goal_cell) is None:

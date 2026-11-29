@@ -28,4 +28,7 @@ Open the Vite URL (usually `http://localhost:5173`). The Vite dev server proxies
 - `data/map.json` contains the map's terrain labels and semantic features based on `goose_semantic_map_v2.0.owl`; the backend loads it at startup. Phaser polls `GET /api/map` once per second for map dimensions, terrain cells, features, and the current goal.
 - Vehicle start/stop commands control the backend simulation; vehicle positions are streamed to the Phaser map over WebSocket.
 - Goal setting runs weighted 8-neighbor A*: water, rock, obstacles and collapse areas are blocked; terrain labels from the GOOSE ontology determine travel cost, and rain raises costs only inside its selected area. The resulting path is returned in the map snapshot and followed by the vehicle simulation.
+- `backend/reasoner.py` validates the relevant OWL vocabulary and derives per-cell traversability assessments from active rain and collapse events. Rain raises the cost of loose terrain; collapse blocks cells and takes precedence where events overlap. Clearing an event area recomputes assessments. `GET /api/map` exposes them in `assessments`, including decision IRIs, rule names, and source event IDs.
 - `GET /api/map` returns the initial map snapshot; `GET /api/health` is a health check.
+
+Run backend tests with `uv run python -m unittest discover -s tests -v`.
