@@ -11,6 +11,8 @@ npm start
 
 On Windows, `.\run.ps1` does the same thing. Open `http://localhost:5173`.
 
+To open the demo from another device on the same LAN, use `http://<computer-LAN-IP>:5173` (for example, `http://192.168.1.20:5173`). Allow port 5173 through the computer's firewall if needed. The server binds to all interfaces; the app runs in the browser and does not require the Python backend.
+
 `npm test` checks the TypeScript engine. `npm run check` typechecks it. The Python package under `backend/` mirrors the same rules for the older unittest suite (`uv run python -m unittest discover -s tests -v`); it is not required to run the demo.
 
 ## Map interaction

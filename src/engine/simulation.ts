@@ -17,7 +17,12 @@ const EVENT_CODE: Record<EventKind, [string, string]> = {
   collapse: ['HAZARD.COLLAPSE', '安全'],
 };
 
-const uid = () => crypto.randomUUID();
+let fallbackUid = 0;
+const uid = () => {
+  if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID();
+  fallbackUid += 1;
+  return `event-${Date.now().toString(36)}-${fallbackUid.toString(36)}-${Math.random().toString(36).slice(2)}`;
+};
 const clock = () => new Date().toLocaleTimeString('zh-CN', { hour12: false });
 const sameArea = (a: Area, b: Area) => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 const follows = (previous: Point[], next: Point[]) => {
