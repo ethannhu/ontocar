@@ -2,7 +2,7 @@ import asyncio
 import unittest
 
 from backend import main
-from backend.observation import observe_events, observed_region_events, visible_cells
+from backend.observation import observe_events, observed_region_events, sensor_radius, visible_cells
 from backend.planner import plan_path
 from backend.reasoner import EventReasoner
 
@@ -21,6 +21,11 @@ class ObservationTests(unittest.TestCase):
         self.assertIn((8, 1), known)  # Clearing outside sensor range is not yet known.
         self.assertTrue(observe_events(known, (4.5, 1.5), 12, 3, []))
         self.assertNotIn((8, 1), known)
+
+    def test_fog_and_night_shrink_only_the_occupied_cell(self):
+        self.assertEqual(sensor_radius((1.5, 1.5), {(1, 1): (("fog-1", "fog"),)}), 2.2)
+        self.assertEqual(sensor_radius((1.5, 1.5), {(1, 1): (("night-1", "night"), ("fog-1", "fog"))}), 2.2)
+        self.assertEqual(sensor_radius((1.5, 1.5), {(4, 1): (("fog-1", "fog"),)}), 5.0)
 
     def test_route_changes_only_after_discovery(self):
         terrain = [["asphalt"] * 12 for _ in range(3)]
